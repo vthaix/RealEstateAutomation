@@ -5,7 +5,7 @@ from realestate.kg.store import KnowledgeGraph
 from realestate.query import QueryParser, RuleQueryParser, validate_parsed_query
 from realestate.ranking.recommender import Recommender
 from realestate.ranking.utility import check_hard, utility
-from realestate.ranking.wsm import compute_weights
+from realestate.ranking.wsm import bonus_score, compute_weights
 from realestate.schemas import Criterion, Group, Operator, PreferenceLevel, PropertyRecord
 from realestate.evaluation.metrics import ndcg_at_k, precision_at_k, span_prf
 
@@ -35,6 +35,50 @@ def test_hard_limits_and_priority():
     assert crit(pq, "bedrooms").group == Group.SOFT  # nêu số nhưng không có từ bắt buộc
     assert crit(pq, "feature").preference_level == PreferenceLevel.HIGH
     assert crit(pq, "direction").preference_level == PreferenceLevel.VERY_HIGH
+
+
+def test_priority_level_prefers_longest_phrase():
+    """'quan trọng' nằm trong 'không quan trọng lắm' không được kéo mức lên HIGH; 'bắt buộc' trong
+    'không bắt buộc' không phải tín hiệu HARD."""
+    p = RuleQueryParser()
+    f = crit(p.parse("nhà Quận 3, có ban công không quan trọng lắm"), "feature")
+    assert f.group == Group.SOFT and f.preference_level == PreferenceLevel.VERY_LOW
+    f = crit(p.parse("nhà Quận 3, thang máy không bắt buộc"), "feature")
+    assert f.group == Group.SOFT and f.preference_level == PreferenceLevel.VERY_LOW
+    f = crit(p.parse("nhà Quận 3, ban công rất quan trọng"), "feature")
+    assert f.preference_level == PreferenceLevel.VERY_HIGH
+
+
+def test_bonus_points_for_unmentioned_attributes():
+    rec = PropertyRecord(id="x", url="", source="t", bedrooms=6, floors=3, features=["ban_cong", "thang_may"],
+                         positions=["hem"], legal_status="so_hong_rieng")
+    mentioned = [Criterion(attribute="bedrooms", target_value=3, operator=Operator.GTE),
+                 Criterion(attribute="feature", target_value="ban_cong", operator=Operator.HAS)]
+    total, items = bonus_score(rec, mentioned)
+    got = {(i.code or i.attribute): i.points for i in items}
+    # phòng ngủ & ban công đã nhắc -> không cộng; hẻm = 0 điểm; số tầng 3 × 1; thang máy, sổ hồng riêng 1 × 1
+    assert got == {"floors": pytest.approx(0.03), "thang_may": pytest.approx(0.01),
+                   "so_hong_rieng": pytest.approx(0.01)}
+    assert total == pytest.approx(0.05)
+    _, items = bonus_score(rec, [])
+    bed = next(i for i in items if i.attribute == "bedrooms")
+    assert bed.points == pytest.approx(0.04) and bed.capped              # 6 phòng × 1, trần 4
+    many = PropertyRecord(id="y", url="", source="t", bedrooms=5, bathrooms=5, floors=5, frontage=10,
+                          features=["gara", "thang_may", "ho_boi", "noi_that", "san_thuong", "ban_cong"])
+    assert bonus_score(many, [])[0] == pytest.approx(0.15)                # trần tổng 15 điểm
+
+
+def test_bonus_breaks_ties_in_ranking():
+    recs = [PropertyRecord(id="plain", url="", source="t", district="Quận 3", province="Hồ Chí Minh", area_m2=60),
+            PropertyRecord(id="rich", url="", source="t", district="Quận 3", province="Hồ Chí Minh", area_m2=60,
+                           floors=3, features=["ban_cong"])]
+    kg = KnowledgeGraph()
+    kg.add_many(recs)
+    res = Recommender(kg, QueryParser(mode="rule", gazetteer=kg.gazetteer())).recommend(
+        "nhà ở Quận 3, diện tích 60 m2 thì càng tốt")
+    top, second = res.results
+    assert top.property["id"] == "rich" and top.score == second.score
+    assert top.bonus_score == pytest.approx(0.04) and top.total_score == pytest.approx(top.score + 0.04)
 
 
 def test_range():

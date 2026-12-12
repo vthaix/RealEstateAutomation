@@ -5,12 +5,21 @@
   S_explicit = Σ w_i · s_i(p)     (thiếu dữ liệu -> điểm trung tính, mặc định 0.5)
   Coverage   = Σ_{i có dữ liệu} w_i
   S_total    = (1-λ)·S_explicit + λ·S_aux   (λ = 0 là mô hình chính)
+  HARD số (giá, diện tích...) đã qua bộ lọc vẫn được chấm điểm theo mức vượt ngưỡng, nhưng hạng r bị nhân
+  HARD_WEIGHT_FACTOR = 0.5 ở MỌI chế độ (kể cả 'equal'): 'equal' nghĩa là các *sở thích* ngang nhau,
+  còn ràng buộc bắt buộc luôn nhẹ hơn một sở thích.
+
+Điểm cộng (cột riêng, không nằm trong WSM):
+  Bonus = min(max_total, Σ điểm mục) với thuộc tính số: giá trị × điểm/đơn vị (có trần);
+  thuộc tính danh mục (ban công, mặt tiền, sổ hồng...): 1 × điểm của mục. Chỉ tính thuộc tính/mục
+  người dùng KHÔNG nhắc tới. Xếp hạng theo total = S_total + Bonus.
 """
 from __future__ import annotations
 
 from typing import Optional
 
-from ..schemas import PREFERENCE_RANK, Criterion, CriterionScore, Group, PreferenceLevel, PropertyRecord
+from ..rules.loader import lexicon_labels, load_query_rules
+from ..schemas import PREFERENCE_RANK, BonusItem, Criterion, CriterionScore, Group, PreferenceLevel, PropertyRecord
 from .utility import hard_utility, utility
 
 DEFAULT_RANK_WHEN_MISSING = PREFERENCE_RANK[PreferenceLevel.MEDIUM]
@@ -42,6 +51,58 @@ def aux_score(rec: PropertyRecord, mentioned: set[str]) -> float:
         return 0.0
     known = sum(1 for a in attrs if rec.get(a) not in (None, [], ""))
     return known / len(attrs)
+
+
+BONUS_LEXICON = {"feature": "FEATURE", "position": "POSITION", "legal_status": "LEGAL_STATUS"}
+BONUS_LABEL = {"bedrooms": "Phòng ngủ", "bathrooms": "Phòng tắm/WC", "floors": "Số tầng", "frontage": "Chiều ngang (m)"}
+
+
+def bonus_score(rec: PropertyRecord, criteria: list[Criterion]) -> tuple[float, list[BonusItem]]:
+    """Cột điểm cộng cho thuộc tính người dùng không nhắc tới. Điểm trong luật tính trên thang 100,
+    trả về cùng thang với score (0..1)."""
+    cfg = load_query_rules().get("bonus_points") or {}
+    if not cfg:
+        return 0.0, []
+    default = float(cfg.get("default_points", 1.0))
+    mentioned = {c.attribute for c in criteria}
+    # mục danh mục người dùng đã nhắc ('ưu tiên ban công') được chấm trong điều kiện, không cộng lại lần nữa
+    mentioned_codes: dict[str, set[str]] = {}
+    for c in criteria:
+        vals = c.target_value if isinstance(c.target_value, list) else [c.target_value]
+        mentioned_codes.setdefault(c.attribute, set()).update(str(v) for v in vals if v is not None)
+
+    items: list[BonusItem] = []
+    for attr, spec in (cfg.get("numeric") or {}).items():
+        v = rec.get(attr)
+        if attr in mentioned or isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            continue
+        per = float(spec.get("per_unit", default))
+        raw = v * per
+        cap = spec.get("max")
+        pts = min(raw, float(cap)) if cap is not None else raw
+        if pts > 0:
+            items.append(BonusItem(attribute=attr, label=BONUS_LABEL.get(attr, attr), quantity=v,
+                                   unit_points=round(per / 100, 4), points=round(pts / 100, 4), capped=pts < raw))
+
+    for attr, spec in (cfg.get("categorical") or {}).items():
+        v = rec.get(attr)
+        if not v or (not isinstance(v, list) and attr in mentioned):  # thuộc tính 1 giá trị đã nhắc -> bỏ
+            continue
+        labels = lexicon_labels(BONUS_LEXICON[attr]) if attr in BONUS_LEXICON else {}
+        fallback = float(spec["default"]) if spec.get("default") is not None else default
+        for code in (v if isinstance(v, list) else [v]):
+            if code in mentioned_codes.get(attr, ()):
+                continue
+            per = float((spec.get("points") or {}).get(code, fallback))
+            if per > 0:
+                items.append(BonusItem(attribute=attr, code=code, label=labels.get(code, code), quantity=1,
+                                       unit_points=round(per / 100, 4), points=round(per / 100, 4)))
+
+    total = sum(i.points for i in items)
+    cap_total = cfg.get("max_total")
+    if cap_total is not None:
+        total = min(total, float(cap_total) / 100)
+    return round(total, 4), items
 
 
 def score_property(rec: PropertyRecord, soft: list[Criterion], weights: list[float],

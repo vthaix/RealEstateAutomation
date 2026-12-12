@@ -23,9 +23,17 @@ SPAN_TO_ATTR = {
 NUMERIC = {"price", "area", "bedrooms", "bathrooms", "floors", "frontage"}
 
 
+def _phrase_rx(phrase: str) -> str:
+    """Cụm từ có ranh giới chữ (tránh 'chỉ' khớp trong 'địa chỉ')."""
+    return rf"(?<![0-9a-zà-ỹđ]){re.escape(phrase)}(?![0-9a-zà-ỹđ])"
+
+
 def _contains(text: str, phrase: str) -> bool:
-    """Khớp cụm từ có ranh giới chữ (tránh 'chỉ' khớp trong 'địa chỉ')."""
-    return re.search(rf"(?<![0-9a-zà-ỹđ]){re.escape(phrase)}(?![0-9a-zà-ỹđ])", text, re.I) is not None
+    return re.search(_phrase_rx(phrase), text, re.I) is not None
+
+
+def _spans(text: str, phrase: str) -> list[tuple[int, int]]:
+    return [m.span() for m in re.finditer(_phrase_rx(phrase), text, re.I)]
 
 
 class RuleQueryParser:
@@ -74,17 +82,35 @@ class RuleQueryParser:
             out.append((start, len(q)))
         return out
 
+    def _level(self, low: str) -> tuple[Optional[PreferenceLevel], list[tuple[int, int]]]:
+        """Mức ưu tiên của mệnh đề. Cụm khớp nằm trong một cụm khớp dài hơn thì bị loại ('quan trọng' trong
+        'không quan trọng lắm', 'cũng được' trong 'sao cũng được'); trong các cụm còn lại lấy mức cao nhất.
+        Trả thêm vị trí các cụm mức thấp (LOW/VERY_LOW) để bỏ tín hiệu bắt buộc/phủ định nằm bên trong chúng."""
+        levels = self.r["priority_levels"]
+        hits: list[tuple[int, int, int]] = []  # (start, end, thứ tự mức: 0 = VERY_HIGH)
+        for rank, lv in enumerate(levels):
+            for p in lv["patterns"]:
+                hits += [(s, e, rank) for s, e in _spans(low, p)]
+        kept = [h for h in hits
+                if not any(o[0] <= h[0] and h[1] <= o[1] and o[1] - o[0] > h[1] - h[0] for o in hits)]
+        if not kept:
+            return None, []
+        low_spans = [(s, e) for s, e, r in kept if levels[r]["level"] in ("LOW", "VERY_LOW")]
+        return PreferenceLevel(levels[min(h[2] for h in kept)]["level"]), low_spans
+
     def _flags(self, clause: str) -> dict:
         low = clause.lower()
-        level = None
-        for lv in self.r["priority_levels"]:
-            if any(_contains(low, p) for p in lv["patterns"]):
-                level = PreferenceLevel(lv["level"])
-                break
+        level, low_spans = self._level(low)
+
+        def cues(lst: list[str]) -> list[str]:
+            # 'bắt buộc' trong 'không bắt buộc', 'không cần' trong 'không cần thiết lắm' không phải tín hiệu
+            return [c for c in lst
+                    if any(not any(ls <= s and e <= le for ls, le in low_spans) for s, e in _spans(low, c))]
+
         return {
-            "hard": [c for c in self.r["hard_cues"] if _contains(low, c)],
-            "soft": [c for c in self.r["soft_cues"] if _contains(low, c)],
-            "neg": [c for c in self.r["negation_cues"] if _contains(low, c)],
+            "hard": cues(self.r["hard_cues"]),
+            "soft": cues(self.r["soft_cues"]) + (["(mức ưu tiên thấp)"] if low_spans else []),
+            "neg": cues(self.r["negation_cues"]),
             "level": level,
         }
 

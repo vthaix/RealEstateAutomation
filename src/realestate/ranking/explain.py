@@ -81,7 +81,7 @@ def explain(rec: PropertyRecord, hard: list[Criterion], hard_status: dict[str, O
     if missing:
         lines.append("？ Tin rao chưa có dữ liệu: " + ", ".join(missing) + " (tính mức trung tính, cần hỏi thêm người bán)")
 
-    # Thông tin bổ trợ: hiển thị, không cộng điểm
+    # Thông tin khác của tin (thuộc tính không nhắc tới) — điểm cộng tính riêng ở wsm.bonus_score
     aux_attrs = ["price", "area", "bedrooms", "bathrooms", "floors", "frontage", "direction", "legal_status",
                  "position", "feature", "property_type"]
     auxiliary = {ATTR_VI[a]: fmt_value(a, rec.get(a)) for a in aux_attrs if a not in mentioned}

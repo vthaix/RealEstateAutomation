@@ -1,7 +1,8 @@
 """Điều phối luồng gợi ý (mục 9):
 
 Yêu cầu -> LLM phân tích -> kiểm tra/chuẩn hóa tiêu chí -> truy vấn KG theo địa điểm
--> lọc Hard Constraints -> WSM -> xếp hạng + giải thích.
+-> lọc Hard Constraints -> WSM (điểm điều kiện) + điểm cộng (thuộc tính không nhắc tới)
+-> xếp hạng theo tổng + giải thích.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from ..query import QueryParser
 from ..schemas import Group, Operator, ParsedQuery, PropertyRecord, RankedResult, RecommendationResponse
 from .explain import explain
 from .utility import check_hard, is_graded_hard
-from .wsm import aux_score, compute_weights, score_property
+from .wsm import aux_score, bonus_score, compute_weights, score_property
 
 
 class Recommender:
@@ -64,29 +65,34 @@ class Recommender:
             notes.append("Một số tiêu chí cần người dùng xác nhận (xem needs_confirmation).")
 
         def build(rec: PropertyRecord, status: dict) -> RankedResult:
+            bonus, bonus_items = bonus_score(rec, pq.criteria)
             if soft:
                 sc = score_property(rec, soft, weights, self.missing_score, lam, mentioned)
                 lines, aux = explain(rec, hard, status, sc["breakdown"], mentioned)
-                return RankedResult(property=rec.summary(), score=sc["score"], explicit_score=sc["explicit"],
-                                    aux_score=sc["aux"], coverage=sc["coverage"], breakdown=sc["breakdown"],
-                                    hard_status=status, auxiliary=aux, explanation=lines)
+                return RankedResult(property=rec.summary(), score=sc["score"], bonus_score=bonus,
+                                    total_score=round(sc["score"] + bonus, 4), bonus_breakdown=bonus_items,
+                                    explicit_score=sc["explicit"], aux_score=sc["aux"], coverage=sc["coverage"],
+                                    breakdown=sc["breakdown"], hard_status=status, auxiliary=aux, explanation=lines)
             lines, aux = explain(rec, hard, status, [], mentioned)
-            return RankedResult(property=rec.summary(), score=None, aux_score=aux_score(rec, mentioned),
+            return RankedResult(property=rec.summary(), score=None, bonus_score=bonus, total_score=bonus,
+                                bonus_breakdown=bonus_items, aux_score=aux_score(rec, mentioned),
                                 hard_status=status, auxiliary=aux, explanation=lines)
 
         def rank(items: list[tuple[PropertyRecord, dict]]) -> list[RankedResult]:
             results = [build(r, s) for r, s in items]
             if soft:
-                results.sort(key=lambda x: (-(x.score or 0), -(x.coverage or 0)))
+                results.sort(key=lambda x: (-x.total_score, -(x.score or 0), -(x.coverage or 0)))
             else:
-                # 12.6: không có sở thích mềm -> không tạo điểm cá nhân hóa; sắp theo độ đầy đủ dữ liệu
-                results.sort(key=lambda x: (-(x.aux_score or 0), x.property.get("price_vnd") or float("inf")))
+                # 12.6: không có sở thích mềm -> không tạo điểm cá nhân hóa; sắp theo điểm cộng,
+                # rồi độ đầy đủ dữ liệu, rồi giá tăng dần
+                results.sort(key=lambda x: (-x.total_score, -(x.aux_score or 0),
+                                            x.property.get("price_vnd") or float("inf")))
             return results[:top_k]
 
         if not soft:
-            notes.append("Không có sở thích mềm: danh sách chỉ qua lọc điều kiện bắt buộc, sắp xếp mặc định theo "
-                         "độ đầy đủ dữ liệu rồi giá tăng dần. Hãy thêm mong muốn (vd 'diện tích khoảng 60m2 càng tốt') "
-                         "để xếp hạng cá nhân hóa.")
+            notes.append("Không có sở thích mềm: danh sách chỉ qua lọc điều kiện bắt buộc, sắp xếp theo điểm cộng "
+                         "(thuộc tính không nhắc tới), rồi độ đầy đủ dữ liệu, rồi giá tăng dần. Hãy thêm mong muốn "
+                         "(vd 'diện tích khoảng 60m2 càng tốt') để xếp hạng cá nhân hóa.")
         return RecommendationResponse(
             parsed_query=pq, weights=weight_map, weighting=mode_used, lambda_aux=lam,
             ranking_mode="wsm" if soft else "default_sort",

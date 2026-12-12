@@ -193,9 +193,23 @@ class CriterionScore(BaseModel):
     operator: str = ""
 
 
+class BonusItem(BaseModel):
+    """Một dòng của cột điểm cộng (thuộc tính người dùng không nhắc tới). Điểm cùng thang với score (0..1)."""
+    attribute: str
+    code: Optional[str] = None       # mã danh mục (ban_cong, mat_tien...) — None với thuộc tính số
+    label: str
+    quantity: float                  # thuộc tính số: giá trị (3 tầng); danh mục: 1
+    unit_points: float               # điểm cho mỗi đơn vị / mỗi mục
+    points: float                    # quantity × unit_points, sau khi áp trần
+    capped: bool = False
+
+
 class RankedResult(BaseModel):
     property: dict[str, Any]
-    score: Optional[float]           # None khi không có sở thích mềm (không cá nhân hóa)
+    score: Optional[float]           # điểm điều kiện; None khi không có sở thích mềm (không cá nhân hóa)
+    bonus_score: float = 0.0         # cột điểm cộng (thuộc tính không nhắc tới)
+    total_score: float = 0.0         # score + bonus_score — dùng để xếp hạng
+    bonus_breakdown: list[BonusItem] = Field(default_factory=list)
     explicit_score: Optional[float] = None
     aux_score: Optional[float] = None
     coverage: Optional[float] = None
