@@ -12,7 +12,7 @@ from ..kg.store import KnowledgeGraph
 from ..query import QueryParser
 from ..schemas import Group, Operator, ParsedQuery, PropertyRecord, RankedResult, RecommendationResponse
 from .explain import explain
-from .utility import check_hard, is_graded_hard
+from .utility import check_hard
 from .wsm import aux_score, bonus_score, compute_weights, score_property
 
 
@@ -32,9 +32,9 @@ class Recommender:
         lam = self.lambda_aux if lambda_aux is None else lambda_aux
         pq = query if isinstance(query, ParsedQuery) else self.parser.parse(query, mode=parser_mode)
         hard = pq.hard
-        # Tiêu chí chấm điểm = SOFT + HARD "càng tốt hơn càng được điểm" (vd diện tích >= 60m2, giá <= 5 tỷ).
-        # HARD đạt/không đạt (quận, thành phố, loại hình...) chỉ dùng để lọc.
-        soft = pq.soft + [c for c in hard if is_graded_hard(c)]
+        # Mọi tiêu chí người dùng nêu đều được chấm điểm: HARD (lọc + chấm, đạt = trọn trọng số, vượt > 1)
+        # và SOFT (chấm theo 4 mức ưu tiên). Xem wsm.compute_weights.
+        scored = list(pq.criteria)
         mentioned = pq.mentioned_attributes
         notes: list[str] = list(pq.warnings)
 
@@ -58,16 +58,16 @@ class Recommender:
                 continue
             (passed if all(v is True for v in vals) else insufficient).append((rec, status))
 
-        # 3) Trọng số sở thích mềm
-        weights, mode_used = compute_weights(soft, weighting)
-        weight_map = {f"{i}:{c.attribute}": round(w, 4) for i, (c, w) in enumerate(zip(soft, weights))}
+        # 3) Trọng số: HARD = 5, SOFT ƯT1..ƯT4 = 4..1 (khóa 'i:attr' theo vị trí trong parsed_query.criteria)
+        weights, mode_used = compute_weights(scored, weighting)
+        weight_map = {f"{i}:{c.attribute}": round(w, 4) for i, (c, w) in enumerate(zip(scored, weights))}
         if any(c.needs_confirmation for c in pq.criteria):
             notes.append("Một số tiêu chí cần người dùng xác nhận (xem needs_confirmation).")
 
         def build(rec: PropertyRecord, status: dict) -> RankedResult:
             bonus, bonus_items = bonus_score(rec, pq.criteria)
-            if soft:
-                sc = score_property(rec, soft, weights, self.missing_score, lam, mentioned)
+            if scored:
+                sc = score_property(rec, scored, weights, self.missing_score, lam, mentioned)
                 lines, aux = explain(rec, hard, status, sc["breakdown"], mentioned)
                 return RankedResult(property=rec.summary(), score=sc["score"], bonus_score=bonus,
                                     total_score=round(sc["score"] + bonus, 4), bonus_breakdown=bonus_items,
@@ -80,22 +80,19 @@ class Recommender:
 
         def rank(items: list[tuple[PropertyRecord, dict]]) -> list[RankedResult]:
             results = [build(r, s) for r, s in items]
-            if soft:
-                results.sort(key=lambda x: (-x.total_score, -(x.score or 0), -(x.coverage or 0)))
-            else:
-                # 12.6: không có sở thích mềm -> không tạo điểm cá nhân hóa; sắp theo điểm cộng,
-                # rồi độ đầy đủ dữ liệu, rồi giá tăng dần
-                results.sort(key=lambda x: (-x.total_score, -(x.aux_score or 0),
-                                            x.property.get("price_vnd") or float("inf")))
+            # tổng (điều kiện + điểm cộng), rồi độ bao phủ / độ đầy đủ dữ liệu, rồi giá tăng dần
+            results.sort(key=lambda x: (-x.total_score, -(x.coverage or 0), -(x.aux_score or 0),
+                                        x.property.get("price_vnd") or float("inf")))
             return results[:top_k]
 
-        if not soft:
-            notes.append("Không có sở thích mềm: danh sách chỉ qua lọc điều kiện bắt buộc, sắp xếp theo điểm cộng "
-                         "(thuộc tính không nhắc tới), rồi độ đầy đủ dữ liệu, rồi giá tăng dần. Hãy thêm mong muốn "
-                         "(vd 'diện tích khoảng 60m2 càng tốt') để xếp hạng cá nhân hóa.")
+        if scored and not pq.soft:
+            notes.append("Chỉ có điều kiện bắt buộc: mọi tin đạt đều có điểm điều kiện ≥ 100%; thứ tự do mức vượt "
+                         "yêu cầu và điểm cộng quyết định. Thêm mong muốn (vd 'ưu tiên có ban công') để cá nhân hóa.")
+        elif not scored:
+            notes.append("Không nhận diện được tiêu chí: sắp xếp theo điểm cộng, độ đầy đủ dữ liệu rồi giá tăng dần.")
         return RecommendationResponse(
             parsed_query=pq, weights=weight_map, weighting=mode_used, lambda_aux=lam,
-            ranking_mode="wsm" if soft else "default_sort",
+            ranking_mode="wsm" if scored else "default_sort",
             results=rank(passed), insufficient_data=rank(insufficient) if include_insufficient else [],
             total_candidates=len(candidates), total_passed_hard=len(passed), notes=notes,
         )

@@ -1,13 +1,14 @@
-"""Trọng số & điểm WSM (mục 12.2, 12.4, 12.5).
+"""Trọng số & điểm điều kiện WSM (mục 12.2, 12.4, 12.5).
 
-  w_i = 1/n                       (equal — không có tín hiệu ưu tiên)
-  w_i = r_i / Σ r_j               (priority — r_i ∈ {1..5} từ preference_level)
-  S_explicit = Σ w_i · s_i(p)     (thiếu dữ liệu -> điểm trung tính, mặc định 0.5)
+Mọi tiêu chí người dùng nêu (HARD lẫn SOFT) đều được chấm điểm:
+  r_i = 5 nếu HARD (mọi HARD ngang nhau); SOFT theo 4 mức ưu tiên: ƯT1 = 4, ƯT2 = 3, ƯT3 = 2, ƯT4 = 1
+        (không có tín hiệu mức độ -> ƯT3). Cấu hình: query_rules.json > scoring.
+  w_i = r_i / Σ r_j               (priority)   |   w_i = 1/n   (equal — mọi tiêu chí ngang nhau)
+  S_explicit = Σ w_i · s_i(p)     s_i = 1 khi đạt vừa đủ, > 1 khi vượt yêu cầu, < 1 khi chưa đạt;
+                                  thiếu dữ liệu -> điểm trung tính (mặc định 0.5)
+  => S_explicit = 1 nghĩa là thỏa 100% các tiêu chí; có thể > 1 (vd 1.2 = 120%) khi vượt yêu cầu.
   Coverage   = Σ_{i có dữ liệu} w_i
   S_total    = (1-λ)·S_explicit + λ·S_aux   (λ = 0 là mô hình chính)
-  HARD số (giá, diện tích...) đã qua bộ lọc vẫn được chấm điểm theo mức vượt ngưỡng, nhưng hạng r bị nhân
-  HARD_WEIGHT_FACTOR = 0.5 ở MỌI chế độ (kể cả 'equal'): 'equal' nghĩa là các *sở thích* ngang nhau,
-  còn ràng buộc bắt buộc luôn nhẹ hơn một sở thích.
 
 Điểm cộng (cột riêng, không nằm trong WSM):
   Bonus = min(max_total, Σ điểm mục) với thuộc tính số: giá trị × điểm/đơn vị (có trần);
@@ -19,30 +20,33 @@ from __future__ import annotations
 from typing import Optional
 
 from ..rules.loader import lexicon_labels, load_query_rules
-from ..schemas import PREFERENCE_RANK, BonusItem, Criterion, CriterionScore, Group, PreferenceLevel, PropertyRecord
+from ..schemas import BonusItem, Criterion, CriterionScore, Group, PropertyRecord
 from .utility import hard_utility, utility
-
-DEFAULT_RANK_WHEN_MISSING = PREFERENCE_RANK[PreferenceLevel.MEDIUM]
 
 # Thuộc tính dùng cho S_aux (độ đầy đủ dữ liệu) — công bố rõ, không mang ý nghĩa "tốt/xấu"
 AUX_ATTRIBUTES = ["price", "area", "bedrooms", "bathrooms", "floors", "frontage", "direction", "legal_status"]
 
 
-HARD_WEIGHT_FACTOR = 0.5  # HARD có giá trị số tham gia tính điểm nhưng nhẹ hơn sở thích SOFT
+def criterion_rank(c: Criterion) -> float:
+    """Hạng r của tiêu chí: HARD = hard_rank; SOFT theo mức ưu tiên (gộp 5 mức thành ƯT1..ƯT4)."""
+    cfg = load_query_rules()["scoring"]
+    if c.group == Group.HARD:
+        return float(cfg["hard_rank"])
+    if c.preference_level is None:
+        return float(cfg["soft_rank_default"])
+    return float(cfg["soft_rank"][c.preference_level.value])
 
 
-def compute_weights(soft: list[Criterion], mode: str = "priority") -> tuple[list[float], str]:
-    """`soft` = tiêu chí được chấm điểm (SOFT + HARD số). HARD không có preference_level nên lấy mức
-    mặc định rồi nhân HARD_WEIGHT_FACTOR."""
-    n = len(soft)
+def compute_weights(criteria: list[Criterion], mode: str = "priority") -> tuple[list[float], str]:
+    """`criteria` = mọi tiêu chí được chấm điểm (HARD + SOFT). Tổng trọng số = 1."""
+    n = len(criteria)
     if n == 0:
         return [], "none"
-    levels = [c.preference_level for c in soft]
-    uniform = mode == "equal" or all(lv is None for lv in levels) or len({lv for lv in levels}) == 1
-    ranks = [1.0 if uniform else (PREFERENCE_RANK[lv] if lv else DEFAULT_RANK_WHEN_MISSING) for lv in levels]
-    ranks = [r * HARD_WEIGHT_FACTOR if c.group == Group.HARD else r for r, c in zip(ranks, soft)]
+    if mode == "equal":
+        return [1 / n] * n, "equal"
+    ranks = [criterion_rank(c) for c in criteria]
     total = sum(ranks)
-    return [r / total for r in ranks], "equal" if uniform else "priority"
+    return [r / total for r in ranks], "priority"
 
 
 def aux_score(rec: PropertyRecord, mentioned: set[str]) -> float:
@@ -105,22 +109,29 @@ def bonus_score(rec: PropertyRecord, criteria: list[Criterion]) -> tuple[float, 
     return round(total, 4), items
 
 
-def score_property(rec: PropertyRecord, soft: list[Criterion], weights: list[float],
+def _display_value(rec: PropertyRecord, attr: str):
+    if attr == "location":  # PropertyRecord không có trường 'location' -> ghép từ địa chỉ hành chính
+        return ", ".join(x for x in (rec.ward, rec.district, rec.province) if x) or None
+    return rec.get(attr)
+
+
+def score_property(rec: PropertyRecord, criteria: list[Criterion], weights: list[float],
                    missing_score: float = 0.5, lambda_aux: float = 0.0,
                    mentioned: Optional[set[str]] = None) -> dict:
     breakdown: list[CriterionScore] = []
     s_explicit = 0.0
     coverage = 0.0
-    for c, w in zip(soft, weights):
+    for c, w in zip(criteria, weights):
         s = hard_utility(c, rec) if c.group == Group.HARD else utility(c, rec)
         contrib = w * (s if s is not None else missing_score)
         s_explicit += contrib
         if s is not None:
             coverage += w
         target = c.target_value if c.target_value is not None else [c.target_min, c.target_max]
-        breakdown.append(CriterionScore(attribute=c.attribute, weight=round(w, 4), utility=None if s is None else round(s, 4),
-                                        contribution=round(contrib, 4), property_value=rec.get(c.attribute),
-                                        target=target, operator=c.operator.value))
+        breakdown.append(CriterionScore(attribute=c.attribute, group=c.group.value, weight=round(w, 4),
+                                        utility=None if s is None else round(s, 4), contribution=round(contrib, 4),
+                                        property_value=_display_value(rec, c.attribute), target=target,
+                                        operator=c.operator.value))
     s_aux = aux_score(rec, mentioned or set())
     total = (1 - lambda_aux) * s_explicit + lambda_aux * s_aux
     return {"score": round(total, 4), "explicit": round(s_explicit, 4), "aux": round(s_aux, 4),

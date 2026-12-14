@@ -35,6 +35,7 @@
   .pts th { text-transform:none; font-size:13px; color:var(--ink); background:#fafbfc; }
   .pts td.num { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
   .pts tr.sum td { font-weight:600; border-bottom:0; }
+  .pts .tag { font-size:10px; padding:0 5px; } .soft-up { color:var(--soft); font-weight:600; }
   .notes li { color:var(--warn); } .hidden { display:none; } .err { color:var(--hard); }
   details summary { cursor:pointer; color:var(--muted); margin-top:16px; }
 </style>
@@ -72,12 +73,12 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const fmtVnd = v => v == null ? "?" : v >= 1e9 ? (v/1e9).toLocaleString("vi-VN",{maximumFractionDigits:2})+" tỷ" : (v/1e6).toLocaleString("vi-VN",{maximumFractionDigits:0})+" triệu";
 const ATTR = {location:"Địa điểm",price:"Giá",area:"Diện tích",bedrooms:"Phòng ngủ",bathrooms:"Phòng tắm/WC",floors:"Số tầng",frontage:"Chiều ngang",direction:"Hướng",legal_status:"Pháp lý",property_type:"Loại hình",transaction_type:"Giao dịch",position:"Vị trí",feature:"Tiện ích"};
-const NUM = ["price", "area", "bedrooms", "bathrooms", "floors", "frontage"];
 const p100 = v => (Math.round(v * 1000) / 10).toLocaleString("vi-VN", {maximumFractionDigits:1});
 const fmtVal = (a, v) => v == null || (Array.isArray(v) && !v.length) ? "chưa có dữ liệu"
   : a === "price" ? fmtVnd(v) : a === "area" ? v + " m²" : a === "frontage" ? v + " m"
   : Array.isArray(v) ? v.map(x => String(x).replace(/_/g, " ")).join(", ") : String(v).replace(/_/g, " ");
-const LEVEL = {VERY_HIGH:"rất quan trọng (5)",HIGH:"quan trọng (4)",MEDIUM:"mong muốn rõ (3)",LOW:"có thì tốt (2)",VERY_LOW:"ưu tiên thấp (1)"};
+const LEVEL = {VERY_HIGH:"ƯT1 · rất quan trọng (4)",HIGH:"ƯT2 · quan trọng (3)",MEDIUM:"ƯT3 · mong muốn (2)",LOW:"ƯT4 · có thì tốt (1)",VERY_LOW:"ƯT4 · không quan trọng lắm (1)"};
+const levelLabel = c => c.group === "HARD" ? "bắt buộc (5)" : c.preference_level ? LEVEL[c.preference_level] : "ƯT3 · không nói rõ (2)";
 
 EXAMPLES.forEach(e => { const s = document.createElement("span"); s.textContent = e; s.onclick = () => { $("q").value = e; run(); }; $("ex").appendChild(s); });
 
@@ -89,15 +90,12 @@ function target(c) {
 
 function renderParsed(data) {
   const pq = data.parsed_query;
-  // Thứ tự chấm điểm khớp backend: SOFT trước, rồi HARD có giá trị số (giá, diện tích, số phòng, tầng, mặt tiền)
-  const scored = [...pq.criteria.filter(c => c.group === "SOFT"),
-                  ...pq.criteria.filter(c => c.group === "HARD" && NUM.includes(c.attribute))];
-  const wvals = Object.values(data.weights);
-  const rows = pq.criteria.map(c => {
-    const k = scored.indexOf(c);
-    const weight = k >= 0 && wvals[k] !== undefined ? wvals[k].toFixed(2) : "—";
+  // Mọi tiêu chí đều được chấm điểm; khóa trọng số 'i:attr' theo vị trí trong pq.criteria
+  const rows = pq.criteria.map((c, i) => {
+    const w = data.weights[`${i}:${c.attribute}`];
+    const weight = w === undefined ? "—" : p100(w) + "%";
     return `<tr><td>${ATTR[c.attribute] || c.attribute}</td><td>${esc(target(c))}</td>
-      <td><span class="tag ${c.group}">${c.group}</span></td><td>${c.preference_level ? LEVEL[c.preference_level] : "—"}</td>
+      <td><span class="tag ${c.group}">${c.group}</span></td><td>${levelLabel(c)}</td>
       <td>${weight}</td><td>${c.confidence.toFixed(2)}${c.needs_confirmation ? ' <span class="confirm">cần xác nhận</span>' : ""}</td>
       <td>“${esc(c.evidence_span)}”${c.note ? `<div class="meta">${esc(c.note)}</div>` : ""}</td></tr>`;
   }).join("");
@@ -116,7 +114,7 @@ function card(r, i) {
                  p.bathrooms && p.bathrooms + " WC", p.floors && p.floors + " tầng"].filter(Boolean).join(" · ");
   const total = r.total_score || 0;
   const score = `<b>${p100(total)}</b> điểm<div class="bar"><i style="width:${Math.min(100, total*100)}%"></i></div>
-    <div class="meta">${r.score == null ? "không xếp hạng cá nhân hóa" : `điều kiện ${p100(r.score)} · độ bao phủ ${(r.coverage*100).toFixed(0)}%`}
+    <div class="meta">${r.score == null ? "không có tiêu chí" : `điều kiện ${p100(r.score)}% · độ bao phủ ${(r.coverage*100).toFixed(0)}%`}
     <br>điểm cộng ${p100(r.bonus_score || 0)}</div>`;
   const aux = Object.entries(r.auxiliary || {}).map(([k,v]) => `${k}: ${esc(v)}`).join(" · ");
   return `<div class="res"><div class="score">${score}</div>
@@ -129,22 +127,24 @@ function card(r, i) {
 
 // Bảng 2 cột: Điều kiện (tiêu chí người dùng nhắc tới) | Điểm cộng (thuộc tính không nhắc tới)
 function scoreTables(r) {
-  const cond = (r.breakdown || []).map(b => `<tr><td>${ATTR[b.attribute] || b.attribute}</td>
-      <td>${esc(fmtVal(b.attribute, b.property_value))}</td>
-      <td class="num">${b.utility == null ? '<span class="meta">thiếu dữ liệu</span> ' : ""}${p100(b.contribution)}<span class="meta"> / ${p100(b.weight)}</span></td></tr>`);
-  const filters = Object.entries(r.hard_status || {}).filter(([k]) => !NUM.includes(k.split(":")[1]))
-    .map(([k, v]) => `<tr><td>${ATTR[k.split(":")[1]] || k}</td><td>${v === true ? "✔ đạt" : "? chưa xác minh"}</td>
-      <td class="num meta">lọc</td></tr>`);
-  const condSum = r.score == null ? "—" : p100(r.score);
+  // mức đạt: 100% = vừa đủ, > 100% = vượt yêu cầu, < 100% = chưa đạt / thiếu dữ liệu (tính trung tính)
+  const cond = (r.breakdown || []).map(b => {
+    const lvl = b.utility == null ? '<span class="meta">thiếu dữ liệu</span>'
+      : b.utility > 1 ? `<span class="soft-up">${p100(b.utility)}%</span>` : `${p100(b.utility)}%`;
+    return `<tr><td>${ATTR[b.attribute] || b.attribute} <span class="tag ${b.group}">${b.group}</span></td>
+      <td>${esc(fmtVal(b.attribute, b.property_value))}</td><td class="num">${lvl}</td>
+      <td class="num">${p100(b.contribution)}<span class="meta"> / ${p100(b.weight)}</span></td></tr>`;
+  });
+  const condSum = r.score == null ? "—" : p100(r.score) + "%";
   const bonus = (r.bonus_breakdown || []).map(b => `<tr><td>${esc(b.label)}</td>
       <td>${b.code ? "có" : b.quantity.toLocaleString("vi-VN")} × ${p100(b.unit_points)}</td>
       <td class="num">${p100(b.points)}${b.capped ? '<span class="meta"> (trần)</span>' : ""}</td></tr>`);
   const rawBonus = (r.bonus_breakdown || []).reduce((s, b) => s + b.points, 0);
   const bonusNote = rawBonus > (r.bonus_score || 0) + 1e-9 ? '<span class="meta"> (chạm trần tổng)</span>' : "";
   return `<div class="pts">
-    <table><tr><th colspan=3>Điều kiện <span class="meta">(điểm / tối đa)</span></th></tr>
-      ${[...cond, ...filters].join("") || '<tr><td colspan=3 class="meta">Không có tiêu chí chấm điểm</td></tr>'}
-      <tr class="sum"><td colspan=2>Điểm điều kiện</td><td class="num">${condSum}</td></tr></table>
+    <table><tr><th colspan=4>Điều kiện <span class="meta">(mức đạt · điểm / trọng số)</span></th></tr>
+      ${cond.join("") || '<tr><td colspan=4 class="meta">Không có tiêu chí chấm điểm</td></tr>'}
+      <tr class="sum"><td colspan=3>Điểm điều kiện (% thỏa)</td><td class="num">${condSum}</td></tr></table>
     <table><tr><th colspan=3>Điểm cộng <span class="meta">(thuộc tính không nhắc tới)</span></th></tr>
       ${bonus.join("") || '<tr><td colspan=3 class="meta">Không có</td></tr>'}
       <tr class="sum"><td colspan=2>Điểm cộng</td><td class="num">${p100(r.bonus_score || 0)}${bonusNote}</td></tr></table>

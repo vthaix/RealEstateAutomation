@@ -4,9 +4,10 @@ import pytest
 from realestate.kg.store import KnowledgeGraph
 from realestate.query import QueryParser, RuleQueryParser, validate_parsed_query
 from realestate.ranking.recommender import Recommender
-from realestate.ranking.utility import check_hard, utility
+from realestate.ranking.utility import check_hard, hard_utility, utility
 from realestate.ranking.wsm import bonus_score, compute_weights
-from realestate.schemas import Criterion, Group, Operator, PreferenceLevel, PropertyRecord
+from realestate.schemas import (Criterion, ExtractedField, FieldStatus, Group, Operator, PreferenceLevel,
+                                PropertyRecord)
 from realestate.evaluation.metrics import ndcg_at_k, precision_at_k, span_prf
 
 
@@ -91,12 +92,43 @@ def test_range():
 
 def test_weights():
     soft = [Criterion(attribute="area", group=Group.SOFT), Criterion(attribute="bathrooms", group=Group.SOFT)]
-    assert compute_weights(soft, "priority")[0] == [0.5, 0.5]  # không có tín hiệu -> bằng nhau
-    soft[0].preference_level = PreferenceLevel.HIGH      # 4
-    soft[1].preference_level = PreferenceLevel.LOW       # 2
+    assert compute_weights(soft, "priority")[0] == [0.5, 0.5]  # không có tín hiệu -> cùng ƯT3
+    soft[0].preference_level = PreferenceLevel.HIGH      # ƯT2 = 3
+    soft[1].preference_level = PreferenceLevel.LOW       # ƯT4 = 1
     w, mode = compute_weights(soft, "priority")
-    assert mode == "priority" and w == pytest.approx([4 / 6, 2 / 6])
+    assert mode == "priority" and w == pytest.approx([3 / 4, 1 / 4])
     assert compute_weights(soft, "equal")[0] == [0.5, 0.5]
+
+
+def test_hard_weights_dominate_soft():
+    """'căn hộ chung cư ở Hà Nội, tối đa 4 tỷ, 2 phòng ngủ, ưu tiên có ban công' — mọi HARD cùng trọng số 5,
+    ban công (SOFT, quan trọng = ƯT2) = 3 -> HARD 5/23 mỗi tiêu chí, ban công 3/23 (~13%)."""
+    crits = [Criterion(attribute=a, group=Group.HARD) for a in ("location", "price", "bedrooms", "property_type")]
+    crits.append(Criterion(attribute="feature", group=Group.SOFT, preference_level=PreferenceLevel.HIGH))
+    w, _ = compute_weights(crits, "priority")
+    assert w == pytest.approx([5 / 23] * 4 + [3 / 23])
+    vh = Criterion(attribute="area", group=Group.SOFT, preference_level=PreferenceLevel.VERY_HIGH)
+    assert compute_weights([crits[0], vh], "priority")[0] == pytest.approx([5 / 9, 4 / 9])  # HARD > ƯT1
+
+
+def test_meeting_requirement_is_full_weight_and_exceeding_is_more():
+    rec = PropertyRecord(id="x", url="", source="t", bedrooms=3, price_vnd=3.2e9, province="Hà Nội")
+    need2 = Criterion(attribute="bedrooms", target_value=2, operator=Operator.GTE, group=Group.HARD)
+    need3 = Criterion(attribute="bedrooms", target_value=3, operator=Operator.GTE, group=Group.HARD)
+    max4 = Criterion(attribute="price", target_value=4e9, operator=Operator.LTE, group=Group.HARD)
+    loc = Criterion(attribute="location", target_value="Hà Nội", operator=Operator.IN_AREA, group=Group.HARD)
+    assert hard_utility(need3, rec) == 1.0                                # vừa đủ = 1× trọng số
+    assert hard_utility(need2, rec) == pytest.approx(1.25)                # dư 50% × 0.5
+    assert hard_utility(max4, rec) == pytest.approx(1.10)                 # rẻ hơn 20% × 0.5
+    assert hard_utility(loc, rec) == 1.0                                  # HARD danh mục đạt = trọn trọng số
+    big = PropertyRecord(id="y", url="", source="t", bedrooms=10)
+    assert hard_utility(need2, big) == pytest.approx(1.5)                 # trần +50%
+    soft = Criterion(attribute="bedrooms", target_value=2, operator=Operator.GTE)
+    assert utility(soft, rec) == pytest.approx(1.25)                      # SOFT tính như HARD khi vượt
+    shaky = PropertyRecord(id="z", url="", source="t", price_vnd=1.6e8,
+                           fields={"price_vnd": ExtractedField(name="price_vnd", value=1.6e8,
+                                                               status=FieldStatus.CONFLICT)})
+    assert hard_utility(max4, shaky) == 1.0                               # dữ liệu mâu thuẫn -> không thưởng vượt
 
 
 def test_utility_functions():
@@ -146,10 +178,10 @@ def test_end_to_end_recommend():
     assert any("Thỏa điều kiện bắt buộc" in line for line in res.results[0].explanation)
 
 
-def test_only_hard_constraints_no_personal_score():
+def test_only_hard_constraints_score_full():
     kg = _kg()
     res = Recommender(kg, QueryParser(mode="rule", gazetteer=kg.gazetteer())).recommend("nhà ở Quận 3")
-    assert res.ranking_mode == "default_sort" and all(r.score is None for r in res.results)
+    assert res.ranking_mode == "wsm" and all(r.score == pytest.approx(1.0) for r in res.results)  # thỏa 100%
 
 
 def test_metrics():

@@ -492,6 +492,13 @@
     "ngôi nhà",
     "bán nhà"
   ],
+  "scoring": {
+    "_doc": "Điểm điều kiện = Σ w_i·m_i, w_i = r_i / Σ r_j. Mọi tiêu chí HARD cùng hạng hard_rank; SOFT theo 4 mức ưu tiên (ƯT1..ƯT4). Đạt vừa đủ m = 1 (100% trọng số); vượt yêu cầu (GTE: lớn hơn, LTE: nhỏ hơn) m = 1 + min(max_extra, rate × mức vượt tương đối) nên tổng có thể > 100%.",
+    "hard_rank": 5,
+    "soft_rank": {"VERY_HIGH": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "VERY_LOW": 1},
+    "soft_rank_default": 2,
+    "exceed": {"rate": 0.5, "max_extra": 0.5}
+  },
   "bonus_points": {
     "_doc": "Điểm cộng cho thuộc tính người dùng KHÔNG nhắc tới (thang 100, cột riêng, cộng sau điểm điều kiện). Thuộc tính số: số lượng × per_unit (có trần max). Thuộc tính danh mục: 1 × điểm của mục; mục không khai báo trong 'points' lấy 'default', không có 'default' thì lấy default_points. Giá và diện tích không có điểm cộng vì 'nhiều hơn' không đồng nghĩa 'tốt hơn'.",
     "default_points": 1.0,

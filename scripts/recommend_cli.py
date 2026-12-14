@@ -41,20 +41,20 @@ if __name__ == "__main__":
 
     for i, r in enumerate(res.results, 1):
         p = r.property
-        cond = "—" if r.score is None else f"{pts(r.score)} (cov {r.coverage:.2f})"
+        cond = "—" if r.score is None else f"{pts(r.score)}% (cov {r.coverage:.2f})"
         print(f"\n{i}. [tổng {pts(r.total_score)} = điều kiện {cond} + cộng {pts(r.bonus_score)}] {p.get('title')}"
               f"\n   {p.get('district')}, {p.get('province')} | "
               f"{fmt_vnd(p.get('price_vnd'))} | {p.get('area_m2')} m2 | {p.get('url')}")
-        left = [f"{ATTR_VI.get(b.attribute, b.attribute)}: {fmt_value(b.attribute, b.property_value)} → "
-                f"{pts(b.contribution)}/{pts(b.weight)}" + (" (thiếu dữ liệu)" if b.utility is None else "")
-                for b in r.breakdown]
+        left = [f"[{b.group[:1]}] {ATTR_VI.get(b.attribute, b.attribute)}: {fmt_value(b.attribute, b.property_value)} "
+                + ("(thiếu dữ liệu)" if b.utility is None else f"{pts(b.utility)}%")
+                + f" → {pts(b.contribution)}/{pts(b.weight)}" for b in r.breakdown]
         right = [f"{b.label}: {'có' if b.code else f'{b.quantity:g}'} × {pts(b.unit_points)} = {pts(b.points)}"
                  + (" (trần)" if b.capped else "") for b in r.bonus_breakdown]
-        print(f"    {'ĐIỀU KIỆN':<48} | ĐIỂM CỘNG")
+        print(f"    {'ĐIỀU KIỆN ([H]ARD/[S]OFT: mức đạt → điểm/trọng số)':<62} | ĐIỂM CỘNG")
         for k in range(max(len(left), len(right), 1)):
             a = left[k] if k < len(left) else ("(không có)" if k == 0 else "")
             b = right[k] if k < len(right) else ("(không có)" if k == 0 else "")
-            print(f"    {a:<48} | {b}")
+            print(f"    {a:<62} | {b}")
         for line in r.explanation:
             print("   ", line)
     if res.insufficient_data:

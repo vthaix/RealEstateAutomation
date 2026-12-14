@@ -124,20 +124,12 @@ class Operator(str, Enum):
 
 
 class PreferenceLevel(str, Enum):
-    VERY_HIGH = "VERY_HIGH"  # rất quan trọng = 5
-    HIGH = "HIGH"            # quan trọng = 4
-    MEDIUM = "MEDIUM"        # mong muốn rõ = 3
-    LOW = "LOW"              # có thì tốt = 2
-    VERY_LOW = "VERY_LOW"    # ưu tiên thấp = 1
-
-
-PREFERENCE_RANK: dict[PreferenceLevel, int] = {
-    PreferenceLevel.VERY_HIGH: 5,
-    PreferenceLevel.HIGH: 4,
-    PreferenceLevel.MEDIUM: 3,
-    PreferenceLevel.LOW: 2,
-    PreferenceLevel.VERY_LOW: 1,
-}
+    """Mức ưu tiên SOFT. Hạng trọng số (query_rules.json > scoring): HARD = 5, rồi gộp thành 4 mức SOFT."""
+    VERY_HIGH = "VERY_HIGH"  # rất quan trọng      -> ƯT1 = 4
+    HIGH = "HIGH"            # quan trọng          -> ƯT2 = 3
+    MEDIUM = "MEDIUM"        # mong muốn rõ        -> ƯT3 = 2 (cũng là mặc định khi không nói rõ)
+    LOW = "LOW"              # có thì tốt          -> ƯT4 = 1
+    VERY_LOW = "VERY_LOW"    # không quan trọng lắm -> ƯT4 = 1
 
 ATTRIBUTES = [
     "location", "price", "area", "bedrooms", "bathrooms", "floors", "frontage",
@@ -185,8 +177,9 @@ class ParsedQuery(BaseModel):
 # ---------------------------------------------------------------------------
 class CriterionScore(BaseModel):
     attribute: str
+    group: str = ""                # HARD | SOFT
     weight: float
-    utility: Optional[float]       # None = thiếu dữ liệu
+    utility: Optional[float]       # None = thiếu dữ liệu; 1 = đạt vừa đủ; > 1 = vượt yêu cầu
     contribution: float
     property_value: Any = None
     target: Any = None

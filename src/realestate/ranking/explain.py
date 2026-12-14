@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from ..rules.loader import lexicon_labels
-from ..schemas import Criterion, CriterionScore, PropertyRecord
+from ..schemas import NUMERIC_ATTRIBUTES, Criterion, CriterionScore, PropertyRecord
 
 ATTR_VI = {
     "location": "địa điểm", "price": "giá", "area": "diện tích", "bedrooms": "số phòng ngủ",
@@ -68,8 +68,13 @@ def explain(rec: PropertyRecord, hard: list[Criterion], hard_status: dict[str, O
     if unk:
         lines.append("⚠ Chưa đủ dữ liệu để xác minh điều kiện bắt buộc: " + ", ".join(unk))
 
+    # HARD dạng danh mục (địa điểm, loại hình...) đã nằm ở dòng "Thỏa điều kiện bắt buộc"
+    breakdown = [b for b in breakdown if b.group != "HARD" or b.attribute in NUMERIC_ATTRIBUTES]
     known = [b for b in breakdown if b.utility is not None]
-    for b in sorted(known, key=lambda b: -b.contribution)[:2]:
+    for b in [b for b in known if b.utility > 1]:
+        lines.append(f"↑ {ATTR_VI.get(b.attribute, b.attribute)}: {fmt_value(b.attribute, b.property_value)} "
+                     f"vượt yêu cầu {fmt_target(b, b.attribute)} → {b.utility:.0%} trọng số")
+    for b in sorted([b for b in known if b.utility <= 1], key=lambda b: -b.contribution)[:2]:
         if b.utility >= 0.5:
             lines.append(f"＋ {ATTR_VI.get(b.attribute, b.attribute)}: {fmt_value(b.attribute, b.property_value)} "
                          f"(mong muốn {fmt_target(b, b.attribute)}) → đóng góp {b.contribution:.2f}/{b.weight:.2f}")
