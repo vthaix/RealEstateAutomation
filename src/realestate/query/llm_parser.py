@@ -22,8 +22,15 @@ Mỗi tiêu chí gồm:
 - target_value: giá trị đích. Giá (price) luôn quy đổi ra VND (vd "5 tỷ" -> 5000000000, "800 triệu" -> 800000000). Diện tích (area) theo m2. Số phòng/tầng là số nguyên. location là chuỗi địa danh giữ nguyên tiền tố hành chính nếu có ("Quận 3", "Thủ Đức", "Hà Nội"). direction là một trong Đông, Tây, Nam, Bắc, Đông Nam, Đông Bắc, Tây Nam, Tây Bắc. Với IN_SET/NOT_IN, target_value là mảng.
   Mã chuẩn: property_type ∈ {property_types}; legal_status ∈ {legal}; position ∈ {positions}; feature ∈ {features}; transaction_type ∈ [sale, rent].
 - target_min / target_max: chỉ dùng cho RANGE (và có thể cho GTE/LTE), cùng đơn vị với target_value; nếu không có thì null.
-- operator: EQ (đúng bằng), GTE (ít nhất, từ, trên), LTE (tối đa, dưới, không quá), RANGE (từ a đến b), APPROX (khoảng, tầm, xấp xỉ, hoặc nêu một con số mong muốn mà không có từ chỉ giới hạn), IN_AREA (địa điểm), IN_SET (danh mục cho phép), NOT_IN (không chấp nhận), HAS (có đặc điểm như mặt tiền, gara), UNRESOLVED (chưa đủ căn cứ, ví dụ "có thể 2 phòng tắm").
-- group: HARD nếu người dùng thể hiện bắt buộc / không thỏa hiệp ("bắt buộc", "phải", "chỉ", "không chấp nhận", "tối đa", "tối thiểu", hoặc địa điểm/loại hình nêu trực tiếp như điều kiện tìm kiếm). SOFT nếu chỉ là mong muốn ("càng tốt", "ưu tiên", "nếu được", "có thể", "thích").
+- operator: EQ (chỉ khi có "đúng", "chính xác", "bằng"), GTE (ít nhất, tối thiểu, từ, trên, hơn, trở lên, không dưới), LTE (tối đa, không quá, dưới, trở xuống, đổ lại, trong vòng), RANGE (từ a đến b, a-b), APPROX (khoảng, tầm, cỡ, xấp xỉ, quanh), IN_AREA (địa điểm), IN_SET (danh mục cho phép), NOT_IN (không chấp nhận, tránh, không muốn), HAS (có đặc điểm như mặt tiền, gara, ban công), UNRESOLVED (chưa đủ căn cứ, ví dụ "có thể 2 phòng tắm").
+  Con số nêu trần KHÔNG kèm từ chỉ giới hạn: bedrooms / bathrooms / frontage -> GTE ("2 phòng ngủ" = ít nhất 2); price / area / floors -> APPROX ("giá 5 tỷ", "60m2", "3 tầng"). KHÔNG dùng EQ cho con số nêu trần.
+- group: chỉ HARD khi có một trong các căn cứ sau, ngược lại là SOFT:
+  (a) từ bắt buộc: "bắt buộc", "phải", "chỉ", "nhất định", "yêu cầu", "không thể thiếu";
+  (b) từ giới hạn mạnh: "tối đa", "tối thiểu", "không quá", "không vượt quá", "không dưới", "ít nhất";
+  (c) từ giới hạn thường ("trên", "dưới", "từ", "hơn", "trở lên", "trở xuống", "từ a đến b") và mệnh đề đó KHÔNG có tín hiệu linh hoạt;
+  (d) phủ định / không chấp nhận ("không muốn", "tránh", "không lấy") -> NOT_IN, HARD;
+  (e) địa điểm, loại hình (căn hộ, nhà phố, đất nền...), hình thức mua/thuê nêu trực tiếp như điều kiện tìm kiếm.
+  SOFT: con số nêu trần không kèm từ giới hạn ("2 phòng ngủ", "3 tầng", "giá 5 tỷ"), tiện ích/hướng/pháp lý nêu không kèm từ bắt buộc, và mọi tiêu chí có tín hiệu linh hoạt ("càng tốt", "ưu tiên", "nếu được", "có thể", "thích", "muốn", "gần", "khoảng", "tầm").
 - preference_level: chỉ cho SOFT, dựa trên tín hiệu ngôn ngữ: VERY_HIGH (rất quan trọng), HIGH (quan trọng, ưu tiên), MEDIUM (mong muốn rõ, "càng tốt"), LOW (có thì tốt, nếu được, có thể), VERY_LOW (không quan trọng lắm). Nếu câu KHÔNG có tín hiệu mức độ cho tiêu chí đó thì để null (hệ thống coi là mức trung bình MEDIUM; nếu mọi tiêu chí đều null thì chia trọng số đều). Cụm phủ định mức độ như "không quan trọng lắm", "không bắt buộc" là VERY_LOW, không phải HIGH/HARD. HARD thì luôn null.
 - confidence: 0..1, mức chắc chắn của bạn về cách diễn giải.
 - evidence_span: trích NGUYÊN VĂN đoạn trong câu người dùng làm căn cứ (bắt buộc là chuỗi con của câu).
@@ -31,7 +38,7 @@ Mỗi tiêu chí gồm:
 - note: ghi chú ngắn bằng tiếng Việt khi cần giải thích sự mơ hồ, ngược lại null.
 
 Quy tắc quan trọng:
-1. Một tiêu chí được nhắc đến KHÔNG có nghĩa là bắt buộc.
+1. Một tiêu chí được nhắc đến KHÔNG có nghĩa là bắt buộc. Ví dụ "Tìm căn hộ chung cư ở Hà Nội, tối đa 4 tỷ, 2 phòng ngủ, ưu tiên có ban công": căn hộ (HARD, IN_SET), Hà Nội (HARD, IN_AREA), giá (HARD, LTE 4 tỷ — "tối đa"), phòng ngủ (SOFT, GTE 2 — số nêu trần), ban công (SOFT, HAS, HIGH — "ưu tiên").
 2. Không suy diễn thuộc tính người dùng không nói (không tự thêm hướng, pháp lý, số tầng...).
 3. "Nhà", "căn nhà" chung chung không phải là ràng buộc loại hình; chỉ đặt property_type khi người dùng nói rõ (căn hộ, chung cư, nhà phố, biệt thự, đất nền...).
 4. Không gán preference_level khi không có từ ngữ chỉ mức độ.

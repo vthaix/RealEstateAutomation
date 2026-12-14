@@ -49,6 +49,20 @@ def test_other_money_and_unit_price(eng):
     assert any(r == "rent_price" for r in roles.values())
 
 
+@pytest.mark.parametrize("text", ["Vốn tự có chỉ từ 700 tr", "vốn chỉ từ 350 triệu sở hữu ngay",
+                                  "trả trước chỉ 300 triệu"])
+def test_down_payment_with_chi_is_not_price(eng, text):
+    """'chỉ' (cue giá) đứng gần số hơn 'vốn/trả trước' nhưng đây là tiền vốn/trả trước, không phải giá bán.
+    ('thanh toán chỉ từ X' cố ý KHÔNG đưa vào: thường chính là giá trọn của đất nền/dự án.)"""
+    s = next(s for s in eng.find_spans(text) if s.label in ("PRICE", "DEPOSIT"))
+    assert s.meta.get("role") != "price"
+
+
+def test_price_with_chi_still_price(eng):
+    s = first(eng.find_spans("Căn hộ 2PN giá chỉ từ 2,5 tỷ"), "PRICE")
+    assert s.value == pytest.approx(2.5e9) and s.meta["role"] == "price"
+
+
 def test_ambiguous_short_form_needs_context(eng):
     s = first(eng.find_spans("căn nhà 8t5 đẹp"), "PRICE")
     assert s.confidence <= 0.4  # thiếu ngữ cảnh giá -> cần rà soát

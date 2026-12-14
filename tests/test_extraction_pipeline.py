@@ -70,3 +70,30 @@ def test_extract_radanhadat(ex):
     assert r.bedrooms == 3 and r.bathrooms == 2 and r.area_m2 == 140
     assert r.legal_status == "so_hong"
     assert r.floors is None  # căn hộ: không suy số tầng từ mô tả
+
+
+def test_implausible_unit_price_overrides_conflict():
+    """Giá đang giữ vô lý theo đơn giá/m² (160 triệu cho căn hộ 74 m²) -> NEEDS_REVIEW kể cả khi đang CONFLICT,
+    để không lọt qua điều kiện giá bắt buộc. Giá trị và phương án khác được giữ nguyên."""
+    from realestate.extraction.validator import validate_record
+    from realestate.schemas import ExtractedField, FieldStatus, PropertyRecord
+
+    rec = PropertyRecord(id="x", url="", source="t", property_type="apartment", price_vnd=1.6e8, area_m2=74,
+                         fields={"price_vnd": ExtractedField(name="price_vnd", value=1.6e8, status=FieldStatus.CONFLICT,
+                                                             alternatives=[{"value": 1.29e10, "source": "rule"}])})
+    validate_record(rec)
+    f = rec.fields["price_vnd"]
+    assert f.status == FieldStatus.NEEDS_REVIEW and rec.price_vnd == 1.6e8 and f.alternatives
+
+
+def test_implausible_area_does_not_blame_price():
+    """Căn hộ 525.400 m² giá 2,85 tỷ: sai ở diện tích -> chỉ diện tích NEEDS_REVIEW, giá vẫn dùng để lọc."""
+    from realestate.extraction.validator import validate_record
+    from realestate.schemas import ExtractedField, FieldStatus, PropertyRecord
+
+    rec = PropertyRecord(id="x", url="", source="t", property_type="apartment", price_vnd=2.85e9, area_m2=525400,
+                         fields={"price_vnd": ExtractedField(name="price_vnd", value=2.85e9),
+                                 "area_m2": ExtractedField(name="area_m2", value=525400)})
+    validate_record(rec)
+    assert rec.fields["area_m2"].status == FieldStatus.NEEDS_REVIEW
+    assert rec.fields["price_vnd"].status == FieldStatus.OK

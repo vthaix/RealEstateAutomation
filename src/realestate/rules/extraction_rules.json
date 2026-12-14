@@ -178,7 +178,14 @@
         "hd thue",
         "thue duoc",
         "khai thac",
-        "doanh so"
+        "doanh so",
+        "von tu co chi tu",
+        "von tu co chi ",
+        "von tu co tu",
+        "von chi tu",
+        "von chi ",
+        "tra truoc chi tu",
+        "tra truoc chi "
       ],
       "price": [
         "gia",
@@ -886,6 +893,13 @@
       "house": [3000000, 1500000000],
       "townhouse": [5000000, 2000000000],
       "villa": [5000000, 1500000000]
+    },
+    "area_m2_by_type": {
+      "_doc": "Miền diện tích (m2) hợp lý theo loại hình. Ngoài khoảng -> diện tích NEEDS_REVIEW; khi đó đơn giá/m² bất thường được quy cho diện tích, giá không bị đánh dấu oan.",
+      "apartment": [10, 1500],
+      "house": [8, 10000],
+      "townhouse": [8, 10000],
+      "villa": [30, 20000]
     },
     "conflict_tolerance": {
       "area_m2": 0.1,
